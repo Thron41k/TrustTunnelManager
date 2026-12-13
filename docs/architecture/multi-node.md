@@ -46,3 +46,12 @@ The initial implementation stores audit records locally as JSONL. Each peer reco
 - Pairing creates a direct bidirectional trust link. For more than two nodes, pair each node with every other node; transitive routing/catalog propagation is not enabled.
 - Certificate renewal requires updating the pinned fingerprint on the peer (re-pair after revoking the old entry).
 - Configuration syntax is not parsed or validated against a particular trusttunnel_client version; the manager applies the supplied file as-is after revision checking. Keep a backup before editing.
+
+
+## Administrator stop versus automatic recovery
+
+A manual **Стоп** command is an explicit desired state, not a transient service failure. The owning Manager writes a durable `trusttunnel-client.manual-stop` marker into `Mesh:StateDirectory` before it calls `systemctl stop`. Its watchdog then reports `StoppedByUser` and does not probe-trigger a restart. The marker survives a Manager process or host reboot.
+
+An explicit **Старт** or **Перезапуск** command removes the marker and re-enables watchdog recovery. Watchdog-originated restarts use a separate guarded operation and can never clear the administrator's stop request. The command gate serializes manual service actions and watchdog restarts, preventing a race where the watchdog could restart the service while a Stop request is being processed.
+
+Because every Manager owns only its local systemd unit, this state is stored and enforced on the Manager running on the selected node. Upgrade every node's Manager to the same release for consistent distributed behavior.

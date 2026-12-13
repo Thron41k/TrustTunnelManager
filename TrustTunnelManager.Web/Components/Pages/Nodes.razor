@@ -446,13 +446,14 @@
         WatchdogState.RestartFailed => "Ошибка перезапуска",
         WatchdogState.Unsupported => "Не поддерживается",
         WatchdogState.ConfigurationError => "Ошибка настройки watchdog",
+        WatchdogState.StoppedByUser => "Остановлен администратором",
         _ => "Неизвестно"
     };
 
     private static string WatchdogIndicatorClass(WatchdogState state) => state switch
     {
         WatchdogState.Healthy => "is-online",
-        WatchdogState.Disabled or WatchdogState.Waiting or WatchdogState.Unsupported => "is-idle",
+        WatchdogState.Disabled or WatchdogState.Waiting or WatchdogState.Unsupported or WatchdogState.StoppedByUser => "is-idle",
         _ => "is-offline"
     };
 

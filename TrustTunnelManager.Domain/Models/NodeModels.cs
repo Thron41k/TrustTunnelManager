@@ -43,7 +43,8 @@ public enum WatchdogState
     Restarted,
     RestartFailed,
     Unsupported,
-    ConfigurationError
+    ConfigurationError,
+    StoppedByUser
 }
 
 public sealed record WatchdogSnapshot(

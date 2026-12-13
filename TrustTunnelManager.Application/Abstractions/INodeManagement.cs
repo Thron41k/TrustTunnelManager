@@ -5,7 +5,18 @@ namespace TrustTunnelManager.Application.Abstractions;
 public interface ILocalTrustTunnelClientManager
 {
     Task<ClientServiceSnapshot> GetStatusAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Whether an explicit administrator stop is active. The state survives Manager restarts.
+    /// </summary>
+    bool IsManualStopRequested { get; }
+
     Task<OperationResult> ExecuteAsync(string action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Restarts the client only when no administrator stop is active.
+    /// </summary>
+    Task<OperationResult> ExecuteWatchdogRestartAsync(CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<NodeLogEntry>> GetLogsAsync(int count = 100, CancellationToken cancellationToken = default);
     Task<ClientConfigurationSnapshot> GetConfigurationAsync(CancellationToken cancellationToken = default);
     Task<OperationResult> ApplyConfigurationAsync(

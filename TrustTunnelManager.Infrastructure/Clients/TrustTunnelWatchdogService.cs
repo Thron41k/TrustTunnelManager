@@ -90,7 +90,32 @@ public sealed class TrustTunnelWatchdogService : BackgroundService, ITrustTunnel
             null);
     }
 
-    public WatchdogSnapshot GetSnapshot() => Volatile.Read(ref _snapshot);
+    public WatchdogSnapshot GetSnapshot()
+    {
+        var snapshot = Volatile.Read(ref _snapshot);
+
+        if (_clientManager.IsManualStopRequested)
+        {
+            return snapshot with
+            {
+                State = WatchdogState.StoppedByUser,
+                LastCheckSucceeded = null,
+                LastCheckMessage = "Служба остановлена администратором. Watchdog не будет запускать её до команды Старт или Перезапуск."
+            };
+        }
+
+        if (snapshot.State == WatchdogState.StoppedByUser)
+        {
+            return snapshot with
+            {
+                State = WatchdogState.Waiting,
+                LastCheckSucceeded = null,
+                LastCheckMessage = "Остановка снята. Ожидание следующей проверки VPN."
+            };
+        }
+
+        return snapshot;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -162,8 +187,25 @@ public sealed class TrustTunnelWatchdogService : BackgroundService, ITrustTunnel
 
     private async Task CheckAsync(CancellationToken cancellationToken)
     {
+        if (_clientManager.IsManualStopRequested)
+        {
+            _consecutiveFailures = 0;
+            Publish(WatchdogState.StoppedByUser, DateTimeOffset.UtcNow, null,
+                "Служба остановлена администратором. Автоматические перезапуски приостановлены.");
+            return;
+        }
+
         var result = await ProbeAsync(cancellationToken);
         var checkedAt = DateTimeOffset.UtcNow;
+
+        // A Stop command may have arrived while the probe was in progress.
+        if (_clientManager.IsManualStopRequested)
+        {
+            _consecutiveFailures = 0;
+            Publish(WatchdogState.StoppedByUser, checkedAt, null,
+                "Служба остановлена администратором. Автоматические перезапуски приостановлены.");
+            return;
+        }
 
         if (result.Success)
         {
@@ -228,7 +270,7 @@ public sealed class TrustTunnelWatchdogService : BackgroundService, ITrustTunnel
         OperationResult restartResult;
         try
         {
-            restartResult = await _clientManager.ExecuteAsync("restart", cancellationToken);
+            restartResult = await _clientManager.ExecuteWatchdogRestartAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -240,6 +282,18 @@ public sealed class TrustTunnelWatchdogService : BackgroundService, ITrustTunnel
         }
 
         _lastRestartMessage = restartResult.Message;
+
+        // ExecuteWatchdogRestartAsync also checks the marker while holding the same
+        // operation gate as manual commands. Reflect that intentional stop instead
+        // of reporting it as a watchdog restart failure.
+        if (_clientManager.IsManualStopRequested)
+        {
+            _consecutiveFailures = 0;
+            Publish(WatchdogState.StoppedByUser, checkedAt, null,
+                "Служба остановлена администратором. Автоматические перезапуски приостановлены.");
+            return;
+        }
+
         if (restartResult.Success)
         {
             Publish(WatchdogState.Restarted, checkedAt, false,

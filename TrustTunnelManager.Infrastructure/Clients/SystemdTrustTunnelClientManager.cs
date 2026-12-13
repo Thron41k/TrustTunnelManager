@@ -13,9 +13,25 @@ public sealed partial class SystemdTrustTunnelClientManager : ILocalTrustTunnelC
     private readonly IConfiguration _configuration;
     private readonly ProcessCommandRunner _runner;
     private readonly SemaphoreSlim _configGate = new(1, 1);
+    private readonly SemaphoreSlim _serviceOperationGate = new(1, 1);
+    private readonly string _manualStopMarkerPath;
 
     public SystemdTrustTunnelClientManager(IConfiguration configuration, ProcessCommandRunner runner)
-        => (_configuration, _runner) = (configuration, runner);
+    {
+        _configuration = configuration;
+        _runner = runner;
+
+        var stateDirectory = configuration["Mesh:StateDirectory"] ?? "App_Data";
+        _manualStopMarkerPath = Path.Combine(
+            Path.GetFullPath(stateDirectory),
+            "trusttunnel-client.manual-stop");
+    }
+
+    /// <summary>
+    /// Gets whether the client was explicitly stopped by an administrator.
+    /// The marker is persisted under Mesh:StateDirectory.
+    /// </summary>
+    public bool IsManualStopRequested => File.Exists(_manualStopMarkerPath);
 
     public async Task<ClientServiceSnapshot> GetStatusAsync(CancellationToken ct = default)
     {
@@ -69,10 +85,115 @@ public sealed partial class SystemdTrustTunnelClientManager : ILocalTrustTunnelC
         if (action is not ("start" or "stop" or "restart"))
             return new(false, "Разрешены только операции start, stop и restart.");
 
-        var result = await RunSystemctlAsync([action, ServiceUnit()], ct);
-        return result.Success
-            ? new(true, $"Команда {action} выполнена.")
-            : new(false, FirstNonEmpty(result.StandardError, result.StandardOutput, "systemctl завершился с ошибкой."));
+        var serviceUnit = ServiceUnit();
+
+        await _serviceOperationGate.WaitAsync(ct);
+        try
+        {
+            if (action == "stop")
+            {
+                // Persist the administrator's intent before stopping the unit so that
+                // the watchdog cannot race in and restart it while systemctl is running.
+                await SetManualStopRequestedAsync(true, ct);
+                var stopResult = await RunSystemctlAsync(["stop", serviceUnit], ct);
+
+                if (!stopResult.Success)
+                    await SetManualStopRequestedAsync(false, CancellationToken.None);
+
+                return stopResult.Success
+                    ? new(true, "Служба остановлена. Автоматический перезапуск watchdog отключён до команды Старт или Перезапуск.")
+                    : new(false, FirstNonEmpty(stopResult.StandardError, stopResult.StandardOutput, "systemctl завершился с ошибкой."));
+            }
+
+            // An explicit Start/Restart from an administrator re-enables watchdog recovery.
+            // Remove the marker before invoking systemctl; if the command fails, watchdog
+            // may still recover the client instead of leaving it permanently suppressed.
+            await SetManualStopRequestedAsync(false, ct);
+            var result = await RunSystemctlAsync([action, serviceUnit], ct);
+
+            return result.Success
+                ? new(true, $"Команда {action} выполнена.")
+                : new(false, FirstNonEmpty(result.StandardError, result.StandardOutput, "systemctl завершился с ошибкой."));
+        }
+        finally
+        {
+            _serviceOperationGate.Release();
+        }
+    }
+
+    public async Task<OperationResult> ExecuteWatchdogRestartAsync(CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsLinux())
+            return new(false, "systemd доступен только в Linux.");
+
+        await _serviceOperationGate.WaitAsync(ct);
+        try
+        {
+            if (IsManualStopRequested)
+            {
+                return new(
+                    false,
+                    "Автоматический перезапуск пропущен: служба остановлена администратором.");
+            }
+
+            var result = await RunSystemctlAsync(["restart", ServiceUnit()], ct);
+            return result.Success
+                ? new(true, "Автоматический перезапуск службы выполнен.")
+                : new(false, FirstNonEmpty(result.StandardError, result.StandardOutput, "systemctl завершился с ошибкой."));
+        }
+        finally
+        {
+            _serviceOperationGate.Release();
+        }
+    }
+
+    private async Task SetManualStopRequestedAsync(bool requested, CancellationToken ct)
+    {
+        if (!requested)
+        {
+            if (File.Exists(_manualStopMarkerPath))
+                File.Delete(_manualStopMarkerPath);
+
+            return;
+        }
+
+        var directory = Path.GetDirectoryName(_manualStopMarkerPath)
+            ?? throw new InvalidOperationException("Не удалось определить каталог состояния TrustTunnel Client.");
+
+        Directory.CreateDirectory(directory);
+        var temporaryPath = _manualStopMarkerPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+
+        try
+        {
+            await File.WriteAllTextAsync(
+                temporaryPath,
+                DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                Encoding.UTF8,
+                ct);
+
+            if (OperatingSystem.IsLinux())
+                File.SetUnixFileMode(
+                    temporaryPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            File.Move(temporaryPath, _manualStopMarkerPath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporaryPath))
+                    File.Delete(temporaryPath);
+            }
+            catch (IOException)
+            {
+                // Best-effort cleanup; the marker itself is written atomically.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best-effort cleanup; do not mask the command result.
+            }
+        }
     }
 
     public async Task<IReadOnlyList<NodeLogEntry>> GetLogsAsync(int count = 100, CancellationToken ct = default)
