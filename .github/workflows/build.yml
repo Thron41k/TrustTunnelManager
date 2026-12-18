@@ -33,3 +33,17 @@ jobs:
 
       - name: Test
         run: dotnet test TrustTunnelManager.slnx --configuration Release --no-build --verbosity normal
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Validate Home Assistant integration Python
+        run: python -m compileall -q home-assistant/custom_components/trusttunnel_manager
+
+      - name: Validate Home Assistant integration JSON
+        run: |
+          python -m json.tool home-assistant/custom_components/trusttunnel_manager/manifest.json > /dev/null
+          python -m json.tool home-assistant/custom_components/trusttunnel_manager/strings.json > /dev/null
+          python -m json.tool home-assistant/custom_components/trusttunnel_manager/translations/ru.json > /dev/null
