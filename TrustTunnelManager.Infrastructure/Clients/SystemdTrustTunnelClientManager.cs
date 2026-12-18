@@ -79,11 +79,11 @@ public sealed partial class SystemdTrustTunnelClientManager : ILocalTrustTunnelC
 
     public async Task<OperationResult> ExecuteAsync(string action, CancellationToken ct = default)
     {
-        if (!OperatingSystem.IsLinux())
-            return new(false, "systemd доступен только в Linux.");
-
         if (action is not ("start" or "stop" or "restart"))
             return new(false, "Разрешены только операции start, stop и restart.");
+
+        if (!OperatingSystem.IsLinux())
+            return new(false, "systemd доступен только в Linux.");
 
         var serviceUnit = ServiceUnit();
 
