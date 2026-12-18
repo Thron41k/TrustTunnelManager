@@ -1,6 +1,8 @@
 # TrustTunnel Manager — Home Assistant integration
 
-Custom integration for monitoring and restarting the TrustTunnel Client service on one or more TrustTunnel Manager nodes. Version 1.2.2. Tested for the Home Assistant 2025.11 API shape.
+Custom integration for monitoring and restarting the TrustTunnel Client service on one or more TrustTunnel Manager nodes. Integration version: 1.2.2.
+
+The integration uses Home Assistant config entries and the Manager's HTTPS monitoring/management API. Runtime compatibility must be verified against the Home Assistant version deployed in your environment; the repository CI checks Python syntax and integration metadata but does not emulate a running Home Assistant instance.
 
 ## Features
 
@@ -18,7 +20,7 @@ The integration polls status every 30 seconds. The restart button is created onl
 
 ## Security model
 
-Two independent tokens are required on each Manager:
+Two independent tokens can be configured on each Manager:
 
 - `Monitoring__ApiToken` — read-only `GET /api/v1/monitoring/status`;
 - `Management__ApiToken` — only `POST /api/v1/management/restart`.
@@ -26,6 +28,25 @@ Two independent tokens are required on each Manager:
 The management route has no action argument and always restarts the Manager's configured TrustTunnel Client unit. It does not expose start, stop, configuration editing or arbitrary shell commands. Manager also rate-limits restart requests.
 
 The integration verifies the Manager's TLS certificate against its SHA-256 fingerprint using `aiohttp.Fingerprint`. TLS verification is not disabled. Do not reuse Manager private keys in Home Assistant.
+
+## Configure the Manager API
+
+On each Manager node, add the API tokens to `/etc/trusttunnelmanager/manager.env`:
+
+```dotenv
+Monitoring__ApiToken=<64-character-random-token>
+Management__ApiToken=<different-64-character-random-token>
+```
+
+Generate each token independently with `openssl rand -hex 32`. Keep the values private and do not commit them to source control. The management token is optional: omit `Management__ApiToken` to expose read-only monitoring without a restart button.
+
+After changing the environment file, restart only the Manager service:
+
+```bash
+sudo systemctl restart trusttunnelmanager.service
+```
+
+The environment file should remain restricted to root and the Manager service group (normally mode `640`, owner `root:trusttunnelmanager`).
 
 ## Installation
 
@@ -36,17 +57,18 @@ The integration verifies the Manager's TLS certificate against its SHA-256 finge
 
 For each node enter:
 
-- HTTPS address, for example `https://192.168.1.176:5080`;
+- HTTPS address reachable from Home Assistant, preferably the node's WireGuard address. For the `lnc-807` deployment, use `https://10.66.66.1:5080`. Use the corresponding WireGuard address for other nodes.
 - that node's `Monitoring__ApiToken`;
 - that node's SHA-256 TLS certificate fingerprint (with or without colons);
 - that node's `Management__ApiToken` in the optional restart field. Leave the last field empty to configure read-only monitoring without a restart button.
 
-Configure two entries:
+Home Assistant must have a network route to the Manager's WireGuard address, and the Manager firewall must allow TCP port `5080` from the Home Assistant source network. Do not expose this management API directly to the public Internet.
 
-- `https://192.168.1.176:5080` (`thronserver`);
-- `https://192.168.20.13:5080` (`vpn`).
+For the `lnc-807` node, the certificate fingerprint can be displayed on the Manager server with:
 
-Retrieve a token on its own server with `sudo cat /root/trusttunnelmanager-ha-token` or `sudo cat /root/trusttunnelmanager-ha-control-token`. Never paste tokens into public chats or dashboards.
+```bash
+sudo openssl x509 -in /etc/trusttunnelmanager/ca/node-identity.crt -noout -fingerprint -sha256
+```
 
 ## Configure an existing entry
 
